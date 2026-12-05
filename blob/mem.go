@@ -166,13 +166,24 @@ func (m *Mem) PresignGet(_ context.Context, key string, _ time.Duration, opts ..
 
 // PresignPut returns "mem://<key>" and the headers an S3 upload would need.
 // A test plays the client by calling Put itself.
-func (m *Mem) PresignPut(_ context.Context, key, contentType string, _ time.Duration, sha string) (*PresignedPut, error) {
+func (m *Mem) PresignPut(_ context.Context, key, contentType string, ttl time.Duration, sha string, opts ...PutOption) (*PresignedPut, error) {
+	o := applyPut(opts)
 	h := http.Header{}
 	if contentType != "" {
 		h.Set("Content-Type", contentType)
 	}
-	if sha != "" {
+	if o.cacheControl != "" {
+		h.Set("Cache-Control", o.cacheControl)
+	}
+	switch {
+	case o.checksum:
+		sum, err := checksumOf(sha)
+		if err != nil {
+			return nil, err
+		}
+		h.Set("X-Amz-Checksum-Sha256", sum)
+	case sha != "":
 		h.Set("X-Amz-Meta-Sha256", sha)
 	}
-	return &PresignedPut{URL: "mem://" + key, Method: http.MethodPut, Header: h}, nil
+	return &PresignedPut{URL: "mem://" + key, Method: http.MethodPut, Header: h, Expires: time.Now().Add(ttl)}, nil
 }

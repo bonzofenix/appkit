@@ -23,7 +23,9 @@ var (
 //
 // size is checked when >= 0. sha256hex, when not empty, is compared with the
 // sha256 recorded as metadata (signed into the URL by PresignPut, or written
-// by Put); an object with no recorded sha256 is downloaded and hashed, which
+// by Put) and with the checksum the bucket verified on upload
+// (Info.ChecksumSHA256: SignChecksum, read by an S3 opened WithChecksumMode),
+// whichever the object has; one with neither is downloaded and hashed, which
 // costs a full read. ErrNotFound when the object is absent.
 func Verify(ctx context.Context, st Store, key string, size int64, sha256hex string) (Info, error) {
 	info, ok, err := st.Head(ctx, key)
@@ -40,10 +42,13 @@ func Verify(ctx context.Context, st Store, key string, size int64, sha256hex str
 		return info, nil
 	}
 	want := strings.ToLower(sha256hex)
-	if info.SHA256 != "" {
-		if strings.ToLower(info.SHA256) != want {
-			return info, fmt.Errorf("%w: %s records %s, want %s", ErrHashMismatch, key, info.SHA256, want)
-		}
+	if info.SHA256 != "" && strings.ToLower(info.SHA256) != want {
+		return info, fmt.Errorf("%w: %s records %s, want %s", ErrHashMismatch, key, info.SHA256, want)
+	}
+	if info.ChecksumSHA256 != "" && info.ChecksumSHA256 != want {
+		return info, fmt.Errorf("%w: %s was checked against %s, want %s", ErrHashMismatch, key, info.ChecksumSHA256, want)
+	}
+	if info.SHA256 != "" || info.ChecksumSHA256 != "" {
 		return info, nil
 	}
 	rc, err := st.Get(ctx, key)

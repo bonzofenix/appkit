@@ -2,13 +2,18 @@
 // for blob.S3 -- PUT, GET with Range, HEAD, DELETE, batch delete, copy,
 // ListObjectsV2 with pagination, multipart uploads -- and for a client
 // following a presigned URL, whose signed headers and expiry it checks.
-// It does not verify signatures.
+// Like R2 it checks an x-amz-checksum-sha256 sent with a PUT (400 BadDigest
+// for other bytes) and returns it on HEAD/GET with x-amz-checksum-mode:
+// ENABLED, and it stores and serves Cache-Control. It does not verify
+// signatures.
 package blobtest
 
 import (
 	"bufio"
 	"bytes"
 	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
@@ -32,13 +37,19 @@ type Object struct {
 	ContentType string
 	Meta        map[string]string // user metadata, lower-case keys without x-amz-meta-
 	Modified    time.Time
+	// CacheControl is the Cache-Control the object was stored with.
+	CacheControl string
+	// ChecksumSHA256 is the base64 x-amz-checksum-sha256 the PUT carried
+	// (and the fake checked), "" for none.
+	ChecksumSHA256 string
 }
 
 type upload struct {
-	key         string
-	contentType string
-	meta        map[string]string
-	parts       map[int][]byte
+	key          string
+	contentType  string
+	cacheControl string
+	meta         map[string]string
+	parts        map[int][]byte
 }
 
 // Bucket is the fake's state.
@@ -54,6 +65,8 @@ type Bucket struct {
 	// Fail, when set, is asked about every request; a non-zero status is
 	// returned instead of serving it.
 	Fail func(r *http.Request) int
+	// Now is the fake's clock for presigned URL expiry (default time.Now).
+	Now func() time.Time
 
 	mu       sync.Mutex
 	objects  map[string]*Object
@@ -179,7 +192,7 @@ func body(r *http.Request) ([]byte, error) {
 // presignOK checks a presigned request's expiry and that every signed
 // header was sent, which is what makes a real bucket refuse an upload
 // without its signed Content-Type or metadata.
-func presignOK(r *http.Request) bool {
+func (b *Bucket) presignOK(r *http.Request) bool {
 	q := r.URL.Query()
 	if q.Get("X-Amz-Signature") == "" {
 		return true
@@ -189,7 +202,11 @@ func presignOK(r *http.Request) bool {
 		return false
 	}
 	secs, _ := strconv.Atoi(q.Get("X-Amz-Expires"))
-	if time.Now().After(signedAt.Add(time.Duration(secs) * time.Second)) {
+	now := time.Now()
+	if b.Now != nil {
+		now = b.Now()
+	}
+	if now.After(signedAt.Add(time.Duration(secs) * time.Second)) {
 		return false
 	}
 	for _, h := range strings.Split(q.Get("X-Amz-SignedHeaders"), ";") {
@@ -220,7 +237,7 @@ func (b *Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !presignOK(r) {
+	if !b.presignOK(r) {
 		xmlError(w, http.StatusForbidden, "AccessDenied")
 		return
 	}
@@ -242,7 +259,8 @@ func (b *Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && q.Has("uploads"):
 		b.nextID++
 		id := fmt.Sprintf("upload-%d", b.nextID)
-		b.uploads[id] = &upload{key: key, contentType: r.Header.Get("Content-Type"), meta: meta(r.Header), parts: map[int][]byte{}}
+		b.uploads[id] = &upload{key: key, contentType: r.Header.Get("Content-Type"), cacheControl: r.Header.Get("Cache-Control"),
+			meta: meta(r.Header), parts: map[int][]byte{}}
 		writeXML(w, struct {
 			XMLName  xml.Name `xml:"InitiateMultipartUploadResult"`
 			Bucket   string
@@ -276,7 +294,17 @@ func (b *Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			xmlError(w, http.StatusBadRequest, "IncompleteBody")
 			return
 		}
-		b.objects[key] = &Object{Data: data, ContentType: r.Header.Get("Content-Type"), Meta: meta(r.Header), Modified: time.Now().UTC()}
+		o := &Object{Data: data, ContentType: r.Header.Get("Content-Type"), Meta: meta(r.Header), Modified: time.Now().UTC(),
+			CacheControl: r.Header.Get("Cache-Control")}
+		if want := r.Header.Get("X-Amz-Checksum-Sha256"); want != "" {
+			sum := sha256.Sum256(data)
+			if base64.StdEncoding.EncodeToString(sum[:]) != want {
+				xmlError(w, http.StatusBadRequest, "BadDigest")
+				return
+			}
+			o.ChecksumSHA256 = want
+		}
+		b.objects[key] = o
 		w.Header().Set("ETag", etag(data))
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		b.get(w, r, key)
@@ -304,6 +332,12 @@ func (b *Bucket) get(w http.ResponseWriter, r *http.Request, key string) {
 	}
 	for k, v := range o.Meta {
 		h.Set("X-Amz-Meta-"+k, v)
+	}
+	if o.CacheControl != "" {
+		h.Set("Cache-Control", o.CacheControl)
+	}
+	if o.ChecksumSHA256 != "" && strings.EqualFold(r.Header.Get("X-Amz-Checksum-Mode"), "ENABLED") {
+		h.Set("X-Amz-Checksum-Sha256", o.ChecksumSHA256)
 	}
 	h.Set("ETag", etag(o.Data))
 	h.Set("Last-Modified", o.Modified.Format(http.TimeFormat))
@@ -387,7 +421,8 @@ func (b *Bucket) complete(w http.ResponseWriter, r *http.Request, key, id string
 		data = append(data, part...)
 	}
 	delete(b.uploads, id)
-	b.objects[key] = &Object{Data: data, ContentType: u.contentType, Meta: u.meta, Modified: time.Now().UTC()}
+	b.objects[key] = &Object{Data: data, ContentType: u.contentType, Meta: u.meta, Modified: time.Now().UTC(),
+		CacheControl: u.cacheControl}
 	writeXML(w, struct {
 		XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
 		Bucket  string
