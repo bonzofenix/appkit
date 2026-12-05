@@ -1,0 +1,62 @@
+name: CI
+
+# Standard CI for the bonzofenix Go repos (plants' shape, without the e2e job:
+# appkit is a library with no app to start). Keep the workflow name "CI".
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: build
+        run: go build ./...
+      # -v so the skip check below can see SKIP lines; pipefail so a failing
+      # go test is not hidden by tee. -race covers the concurrent multipart
+      # upload and the simultaneous first registrations.
+      - name: test
+        run: |
+          set -o pipefail
+          go test -race -v ./... 2>&1 | tee test-output.txt
+      # A skipped test gates nothing. The suites are meant to be skip-free.
+      - name: no skipped tests
+        run: |
+          skipped=$(grep -E '^\s*--- SKIP' test-output.txt || true)
+          if [ -n "$skipped" ]; then
+            echo "tests skipped:"
+            echo "$skipped"
+            exit 1
+          fi
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go vet ./...
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "not gofmt'd:"
+            echo "$unformatted"
+            exit 1
+          fi
