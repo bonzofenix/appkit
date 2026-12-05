@@ -1,0 +1,55 @@
+{
+  "app": "videotracker",
+  "commit": "438d914",
+  "clear_cookie": [
+    "vt_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
+  ],
+  "require": [
+    {
+      "Method": "GET",
+      "Path": "/x",
+      "Status": 302,
+      "Location": "/login",
+      "Body": "<a href=\"/login\">Found</a>.\n\n",
+      "ContentType": "text/html; charset=utf-8"
+    },
+    {
+      "Method": "HEAD",
+      "Path": "/x",
+      "Status": 401,
+      "Location": "",
+      "Body": "authentication required\n",
+      "ContentType": "text/plain; charset=utf-8"
+    },
+    {
+      "Method": "POST",
+      "Path": "/x",
+      "Status": 401,
+      "Location": "",
+      "Body": "authentication required\n",
+      "ContentType": "text/plain; charset=utf-8"
+    },
+    {
+      "Method": "GET",
+      "Path": "/api/x",
+      "Status": 401,
+      "Location": "",
+      "Body": "authentication required\n",
+      "ContentType": "text/plain; charset=utf-8"
+    }
+  ],
+  "secret": "appkit-vector-secret-0123456789abcdef",
+  "set_cookie": [
+    "vt_session=eyJ1Ijp7ImVtYWlsIjoiQWxhbkBFeGFtcGxlLmNvbSIsIm5hbWUiOiJBbGFuIn0sImV4cCI6NDEwMjQ0NDgwMH0.gLhFq8e26mwrxt6BhKguUqg9ZsWxdOM3ZRmY3zjegco; Path=/; Expires=Fri, 01 Jan 2100 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax"
+  ],
+  "start_location": "https://accounts.google.com/o/oauth2/v2/auth?client_id=cid&redirect_uri=https%3A%2F%2Fapp.example%2Fauth%2Fgoogle%2Fcallback&response_type=code&scope=openid+email+profile&state=vNzxFwU9KY8srVnph2-di2tEoEMu4M-P",
+  "start_set_cookie": [
+    "vt_oauth_state=vNzxFwU9KY8srVnph2-di2tEoEMu4M-P; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax"
+  ],
+  "start_status": 302,
+  "user": {
+    "email": "Alan@Example.com",
+    "name": "Alan"
+  },
+  "value": "eyJ1Ijp7ImVtYWlsIjoiQWxhbkBFeGFtcGxlLmNvbSIsIm5hbWUiOiJBbGFuIn0sImV4cCI6NDEwMjQ0NDgwMH0.gLhFq8e26mwrxt6BhKguUqg9ZsWxdOM3ZRmY3zjegco"
+}

@@ -30,6 +30,7 @@ func (s *S3) putMultipart(ctx context.Context, key string, body io.Reader, size 
 	}
 	created, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 		Bucket: &s.bucket, Key: &key, ContentType: optString(contentType), Metadata: metadata(sha),
+		CacheControl:      optString(s.cacheControl),
 		ChecksumAlgorithm: types.ChecksumAlgorithmCrc32,
 	})
 	if err != nil {

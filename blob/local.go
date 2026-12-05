@@ -2,6 +2,8 @@ package blob
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -193,6 +195,67 @@ func (l *Local) PresignGet(context.Context, string, time.Duration, ...GetOption)
 	return "", ErrNotPresignable
 }
 
-func (l *Local) PresignPut(context.Context, string, string, time.Duration, string) (*PresignedPut, error) {
+func (l *Local) PresignPut(context.Context, string, string, time.Duration, string, ...PutOption) (*PresignedPut, error) {
 	return nil, ErrNotPresignable
+}
+
+// Receive writes r to key, checking its sha256 against wantSHA (hex; ""
+// skips the check) and refusing more than max bytes (-1: no limit), and
+// returns how many bytes it read. Nothing lands under key unless every
+// check passed: the body goes to a temporary file, is synced, and is renamed
+// into place (mode 0644). ErrTooLarge over the cap, ErrHashMismatch for
+// other bytes. This is gigs' Disk.Receive, for an upload that comes through
+// the app (PUT /api/audio/<name> without a bucket).
+func (l *Local) Receive(_ context.Context, key string, r io.Reader, wantSHA string, max int64) (int64, error) {
+	dst, err := l.path(key)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return 0, fmt.Errorf("blob: put %s: %w", key, err)
+	}
+	f, err := os.CreateTemp(filepath.Dir(dst), tmpPrefix+"*")
+	if err != nil {
+		return 0, fmt.Errorf("blob: put %s: %w", key, err)
+	}
+	defer os.Remove(f.Name()) // no-op after the rename
+	h := sha256.New()
+	src := r
+	if max >= 0 {
+		src = io.LimitReader(r, max+1)
+	}
+	n, err := io.Copy(io.MultiWriter(f, h), src)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	switch {
+	case err != nil:
+		return n, fmt.Errorf("blob: write %s: %w", key, err)
+	case max >= 0 && n > max:
+		return n, fmt.Errorf("%w: %s is over %d bytes", ErrTooLarge, key, max)
+	case wantSHA != "" && hex.EncodeToString(h.Sum(nil)) != strings.ToLower(wantSHA):
+		return n, fmt.Errorf("%w: %s", ErrHashMismatch, key)
+	}
+	_ = os.Chmod(f.Name(), 0o644)
+	if err := os.Rename(f.Name(), dst); err != nil {
+		return n, fmt.Errorf("blob: put %s: %w", key, err)
+	}
+	return n, nil
+}
+
+// SweepTemp removes the temporary files of writes a crash cut short (Put and
+// Receive write aside and rename) that are older than age.
+func (l *Local) SweepTemp(now time.Time, age time.Duration) {
+	_ = filepath.WalkDir(l.Dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), tmpPrefix) {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil && now.Sub(fi.ModTime()) > age {
+			_ = os.Remove(p)
+		}
+		return nil
+	})
 }
